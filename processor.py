@@ -24,6 +24,14 @@ class ProcessingError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class RunInfo:
+    app_version: str
+    master_source: str
+    master_commit: str | None = None
+    master_url: str | None = None
+
+
 @dataclass
 class OutputResult:
     content: bytes
@@ -193,7 +201,11 @@ def parse_ams(content: bytes, filename: str) -> pd.DataFrame:
     return output
 
 
-def load_accessory_master(master_path: Path) -> dict[str, dict[str, str]]:
+def load_accessory_master(
+    master_path: Path,
+    *,
+    require_accessory_column: bool = False,
+) -> dict[str, dict[str, str]]:
     if not master_path.exists():
         raise ProcessingError(f"ไม่พบไฟล์ Master: {master_path.name}")
 
@@ -236,7 +248,7 @@ def load_accessory_master(master_path: Path) -> dict[str, dict[str, str]]:
     accessory_col = _resolve_column(
         list(table.columns),
         ["อุปกรณ์ส่วนควบ", "จำนวนอุปกรณ์ส่วนควบ"],
-        required=False,
+        required=require_accessory_column,
     )
     note_col = _resolve_column(list(table.columns), ["หมายเหตุ"], required=False)
     image_col = _resolve_column(list(table.columns), ["รูปภาพ"], required=False)
@@ -343,7 +355,7 @@ def _add_checklist_sheet(
     sheet_name: str,
     rows: pd.DataFrame,
     document_no: str,
-    master_dir: Path,
+    image_base_dir: Path,
     created_at: datetime,
 ) -> None:
     worksheet = workbook.add_worksheet(sheet_name)
@@ -469,7 +481,7 @@ def _add_checklist_sheet(
 
         image_relative = _text(row["_lookup_image"])
         if image_relative:
-            image_path = master_dir / image_relative
+            image_path = image_base_dir / image_relative
             if image_path.exists():
                 worksheet.insert_image(
                     excel_row,
@@ -655,10 +667,16 @@ def build_output(
     ams_content: bytes,
     ams_filename: str,
     master_path: Path,
+    *,
+    image_base_dir: Path | None = None,
+    run_info: RunInfo | None = None,
 ) -> OutputResult:
+    """Build the AMS workbook with optional version and Master details."""
     source = parse_ams(ams_content, ams_filename)
     lookup = load_accessory_master(master_path)
     filtered, unmatched = prepare_data(source, lookup)
+    if image_base_dir is None:
+        image_base_dir = master_path.parent
 
     documents = _unique_values(filtered["document_no"])
     document_groups = documents or [""]
@@ -682,10 +700,17 @@ def build_output(
                 sheet_name,
                 group,
                 document_no,
-                master_path.parent,
+                image_base_dir,
                 created_at,
             )
         _add_allnow_sheet(workbook, filtered, created_at)
+        if run_info is not None:
+            workbook.set_custom_property("App version", run_info.app_version)
+            workbook.set_custom_property("Master source", run_info.master_source)
+            if run_info.master_commit:
+                workbook.set_custom_property("GitHub Master commit", run_info.master_commit)
+            if run_info.master_url:
+                workbook.set_custom_property("GitHub Master URL", run_info.master_url)
 
     return OutputResult(
         content=output.getvalue(),
